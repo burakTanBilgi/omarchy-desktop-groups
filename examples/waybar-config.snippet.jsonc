@@ -1,0 +1,49 @@
+// Waybar changes for the desktop-groups feature.
+// These are SNIPPETS to merge into your existing ~/.config/waybar/config.jsonc
+// (Waybar's "jsonc" allows // comments; the live config is plain JSON once merged.)
+//
+// Three changes:
+//   1. add "custom/wsgroup" to modules-left, just before "hyprland/workspaces"
+//   2. add the "custom/wsgroup" module (the ●○○ group indicator)
+//   3. in "hyprland/workspaces": extend "format-icons" so each band's ids map back
+//      to the slot digit 1..0, and add an "ignore-workspaces" key (the script
+//      rewrites this to hide every group except the current one)
+{
+  // 1. modules-left — keep your own list; just insert this before the workspaces module:
+  "modules-left": ["custom/wsgroup", "hyprland/workspaces" /* , ...your other modules */],
+
+  // 2. the group indicator. Click / scroll it to switch groups.
+  "custom/wsgroup": {
+    "exec": "omarchy-wsgroup status",
+    "return-type": "json",
+    "interval": "once",
+    "signal": 11,                 // must match WAYBAR_SIGNAL in bin/omarchy-wsgroup
+    "format": "{}",
+    "tooltip": true,
+    "on-click": "omarchy-wsgroup next",
+    "on-click-right": "omarchy-wsgroup prev",
+    "on-scroll-up": "omarchy-wsgroup next",
+    "on-scroll-down": "omarchy-wsgroup prev"
+  },
+
+  // 3. workspace module — keep your existing keys (on-click, window-rewrite, etc.).
+  //    Only these two pieces matter for desktop groups:
+  "hyprland/workspaces": {
+    // Map every band's ids back to the visible slot digit (1..0 per group of 10).
+    // 1..10 -> group 1, 11..20 -> group 2, 21..30 -> group 3. Extend if you add groups.
+    "format-icons": {
+      "default": "",
+      "1": "1",  "2": "2",  "3": "3",  "4": "4",  "5": "5",
+      "6": "6",  "7": "7",  "8": "8",  "9": "9",  "10": "0",
+      "11": "1", "12": "2", "13": "3", "14": "4", "15": "5",
+      "16": "6", "17": "7", "18": "8", "19": "9", "20": "0",
+      "21": "1", "22": "2", "23": "3", "24": "4", "25": "5",
+      "26": "6", "27": "7", "28": "8", "29": "9", "30": "0",
+      "active": "󱓻"
+    },
+    // The script rewrites this at runtime to hide every band except the current
+    // group. Seed it for group 1 (hide ids 11..30); `omarchy-wsgroup refresh`
+    // re-applies the correct value on login.
+    "ignore-workspaces": ["^(11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30)$"]
+  }
+}

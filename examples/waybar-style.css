@@ -1,0 +1,5 @@
+/* Append to ~/.config/waybar/style.css — spacing for the ●○○ group indicator. */
+#custom-wsgroup {
+  margin: 0 8px 0 2px;
+  font-size: 10px;
+}

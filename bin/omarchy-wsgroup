@@ -1,0 +1,214 @@
+#!/bin/bash
+# omarchy:summary=Desktop groups: shift the Super+1..0 number row onto bands of 10 workspaces.
+#
+# Desktop "groups" for Hyprland. Group g owns workspaces (g-1)*PER_GROUP+1 .. g*PER_GROUP.
+# The number keys (Super+1..0) always act on the *current* group's band, so switching
+# groups gives you a fresh set of desktops without closing the old ones.
+#
+# Switching groups remembers the last desktop you were on in each group.
+#
+# Commands:
+#   omarchy-wsgroup slot N    switch to slot N (1..PER_GROUP) of the current group
+#   omarchy-wsgroup move N    move the focused window to slot N of the current group
+#   omarchy-wsgroup go T      switch to group T (1..GROUP_COUNT)
+#   omarchy-wsgroup sendto T  move the focused window to group T, then follow it there
+#   omarchy-wsgroup next      switch to the next group (wraps)
+#   omarchy-wsgroup prev      switch to the previous group (wraps)
+#   omarchy-wsgroup cycle next|prev  cycle EXISTING desktops within the current group only
+#   omarchy-wsgroup refresh   re-apply the current group's Waybar visibility filter (login seed)
+#   omarchy-wsgroup status    print JSON for the Waybar indicator
+
+GROUP_COUNT=3       # number of desktop groups (change freely)
+                    # NB: intentionally NOT named after bash's reserved array variable.
+PER_GROUP=10        # desktops per group (matches the 1..0 number row)
+WAYBAR_SIGNAL=11    # SIGRTMIN+N that the Waybar custom/wsgroup module listens on
+
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy"
+STATE_FILE="$STATE_DIR/wsgroup.state"
+mkdir -p "$STATE_DIR"
+[ -f "$STATE_FILE" ] || : >"$STATE_FILE"
+
+# --- helpers ---------------------------------------------------------------
+
+current_ws() { hyprctl activeworkspace -j | jq -r '.id'; }
+
+group_base() { echo $(( ($1 - 1) * PER_GROUP + 1 )); }
+
+get_state() {  # get_state KEY DEFAULT
+  local val
+  val=$(grep -E "^$1=" "$STATE_FILE" 2>/dev/null | tail -1 | cut -d= -f2-)
+  [ -n "$val" ] && echo "$val" || echo "$2"
+}
+
+set_state() {  # set_state KEY VALUE
+  local tmp
+  tmp=$(mktemp)
+  grep -vE "^$1=" "$STATE_FILE" 2>/dev/null >"$tmp"
+  echo "$1=$2" >>"$tmp"
+  mv "$tmp" "$STATE_FILE"
+}
+
+# group number (1..GROUP_COUNT) for a workspace id; clamps, falls back for specials
+group_of() {
+  local ws=$1 g
+  if [ "$ws" -lt 1 ] 2>/dev/null; then
+    get_state current_group 1
+    return
+  fi
+  g=$(( (ws - 1) / PER_GROUP + 1 ))
+  [ "$g" -lt 1 ] && g=1
+  [ "$g" -gt "$GROUP_COUNT" ] && g=$GROUP_COUNT
+  echo "$g"
+}
+
+last_ws_of() { get_state "last_g$1" "$(group_base "$1")"; }
+
+# record where we are right now, for whichever group we're currently in
+remember_current() {
+  local ws g
+  ws=$(current_ws)
+  [ "$ws" -lt 1 ] 2>/dev/null && return 0   # ignore special/scratchpad
+  g=$(group_of "$ws")
+  set_state "last_g$g" "$ws"
+  set_state current_group "$g"
+}
+
+refresh_waybar() { pkill "-RTMIN+${WAYBAR_SIGNAL}" waybar 2>/dev/null; true; }
+
+# --- Waybar visibility: show ONLY the current group's desktops --------------
+# Rewrites the hyprland/workspaces "ignore-workspaces" key so every band except
+# the current one is hidden, then reloads Waybar (SIGUSR2 re-reads the config).
+
+WAYBAR_CFG="${XDG_CONFIG_HOME:-$HOME/.config}/waybar/config.jsonc"
+
+# regex matching every workspace NAME that is NOT in band [base .. base+PER_GROUP-1]
+ignore_regex_for_group() {  # $1 = group
+  local g=$1 base lo hi alts=() n total
+  base=$(group_base "$g"); lo=$base; hi=$(( base + PER_GROUP - 1 ))
+  total=$(( GROUP_COUNT * PER_GROUP ))
+  for n in $(seq 1 "$total"); do
+    if [ "$n" -lt "$lo" ] || [ "$n" -gt "$hi" ]; then alts+=("$n"); fi
+  done
+  local IFS='|'
+  echo "^(${alts[*]})\$"
+}
+
+# Point the Waybar workspace module at the given group's band, then reload it.
+# Debounced: if the on-disk filter already matches, do nothing (no redundant reload).
+apply_waybar_band() {  # $1 = group
+  local re cur tmp
+  re=$(ignore_regex_for_group "$1")
+  [ -f "$WAYBAR_CFG" ] || return 0
+  cur=$(jq -r '.["hyprland/workspaces"]["ignore-workspaces"][0] // empty' "$WAYBAR_CFG" 2>/dev/null)
+  [ "$cur" = "$re" ] && return 0
+  # temp file in the SAME dir as the config so mv is an atomic same-filesystem rename
+  tmp=$(mktemp "$(dirname "$WAYBAR_CFG")/.cfg.XXXXXX") || return 0
+  if jq --arg re "$re" '.["hyprland/workspaces"]["ignore-workspaces"]=[$re]' "$WAYBAR_CFG" >"$tmp" 2>/dev/null; then
+    mv "$tmp" "$WAYBAR_CFG"
+  else
+    rm -f "$tmp"   # jq failed (e.g. future jsonc comments) -> comment-safe single-line sed
+    sed -i -E 's#("ignore-workspaces"[[:space:]]*:[[:space:]]*)\[[^]]*\]#\1["'"$re"'"]#' "$WAYBAR_CFG"
+  fi
+  killall -SIGUSR2 waybar 2>/dev/null || pkill -USR2 -x waybar 2>/dev/null || true
+}
+
+do_go() {  # do_go TARGET_GROUP
+  local t=$1
+  [ "$t" -lt 1 ] && t=1
+  [ "$t" -gt "$GROUP_COUNT" ] && t=$GROUP_COUNT
+  remember_current
+  hyprctl dispatch workspace "$(last_ws_of "$t")" >/dev/null
+  set_state current_group "$t"
+  apply_waybar_band "$t"   # dispatch FIRST (above) so the active ws is in-band before reload
+  refresh_waybar
+}
+
+# --- commands --------------------------------------------------------------
+
+case "${1:-status}" in
+  slot)
+    n=${2:?usage: omarchy-wsgroup slot N}
+    g=$(group_of "$(current_ws)")
+    target=$(( (g - 1) * PER_GROUP + n ))
+    hyprctl dispatch workspace "$target" >/dev/null
+    set_state "last_g$g" "$target"
+    set_state current_group "$g"
+    refresh_waybar
+    ;;
+  move)
+    n=${2:?usage: omarchy-wsgroup move N}
+    g=$(group_of "$(current_ws)")
+    target=$(( (g - 1) * PER_GROUP + n ))
+    hyprctl dispatch movetoworkspace "$target" >/dev/null
+    set_state "last_g$g" "$target"
+    refresh_waybar
+    ;;
+  go)
+    do_go "${2:?usage: omarchy-wsgroup go T}"
+    ;;
+  sendto)
+    # move the focused window to group T (its last-visited desktop) and follow it there
+    t=${2:?usage: omarchy-wsgroup sendto T}
+    case "$t" in ''|*[!0-9]*) echo "usage: omarchy-wsgroup sendto T" >&2; exit 1 ;; esac
+    [ "$t" -lt 1 ] && t=1
+    [ "$t" -gt "$GROUP_COUNT" ] && t=$GROUP_COUNT
+    remember_current                  # record where we are so the source group remembers it
+    target=$(last_ws_of "$t")
+    hyprctl dispatch movetoworkspace "$target" >/dev/null   # move window + follow in one step
+    set_state current_group "$t"
+    set_state "last_g$t" "$target"
+    apply_waybar_band "$t"            # active ws is now in band T -> safe to reload the filter
+    refresh_waybar
+    ;;
+  next)
+    g=$(group_of "$(current_ws)")
+    do_go $(( g % GROUP_COUNT + 1 ))
+    ;;
+  prev)
+    g=$(group_of "$(current_ws)")
+    do_go $(( (g - 2 + GROUP_COUNT) % GROUP_COUNT + 1 ))
+    ;;
+  cycle)
+    # cycle to the next/prev EXISTING desktop WITHIN the current group only (never leaks)
+    dir=${2:?usage: omarchy-wsgroup cycle next|prev}
+    cur=$(current_ws)
+    case "$cur" in ''|*[!0-9-]*) exit 0 ;; esac   # non-numeric -> bail
+    [ "$cur" -lt 1 ] && exit 0                     # special/scratchpad -> bail
+    g=$(group_of "$cur")
+    lo=$(( (g - 1) * PER_GROUP + 1 ))
+    hi=$(( g * PER_GROUP ))
+    mapfile -t arr < <(hyprctl workspaces -j | jq -r --argjson lo "$lo" --argjson hi "$hi" \
+      '[.[].id | select(. >= $lo and . <= $hi)] | sort | unique | .[]')
+    n=${#arr[@]}
+    [ "$n" -le 1 ] && exit 0                        # 0 or 1 desktop in band -> nothing to do
+    idx=0
+    for i in "${!arr[@]}"; do [ "${arr[$i]}" = "$cur" ] && { idx=$i; break; }; done
+    case "$dir" in
+      next) target=${arr[$(( (idx + 1) % n ))]} ;;
+      prev) target=${arr[$(( (idx - 1 + n) % n ))]} ;;
+      *) echo "usage: omarchy-wsgroup cycle next|prev" >&2; exit 1 ;;
+    esac
+    hyprctl dispatch workspace "$target" >/dev/null
+    set_state "last_g$g" "$target"
+    set_state current_group "$g"
+    refresh_waybar
+    ;;
+  refresh)
+    # re-apply the current group's visibility filter (call at login to self-heal)
+    apply_waybar_band "$(group_of "$(current_ws)")"
+    refresh_waybar
+    ;;
+  status)
+    g=$(group_of "$(current_ws)")
+    label=""
+    for i in $(seq 1 "$GROUP_COUNT"); do
+      if [ "$i" = "$g" ]; then label+="●"; else label+="○"; fi
+    done
+    printf '{"text":"%s","tooltip":"Desktop group %s of %s","class":"g%s","alt":"%s"}\n' \
+      "$label" "$g" "$GROUP_COUNT" "$g" "$g"
+    ;;
+  *)
+    echo "usage: omarchy-wsgroup {slot N|move N|go T|sendto T|next|prev|cycle next|prev|refresh|status}" >&2
+    exit 1
+    ;;
+esac
