@@ -8,6 +8,8 @@ windows on the old one.
 Built on an [Omarchy](https://omarchy.org/) setup, but it's just a Bash script plus
 config snippets, so it works on any Hyprland + Waybar install. **No extra packages.**
 
+![Desktop groups — the number row maps onto whichever group you're in](docs/demo.gif)
+
 ```
 Group 1:  ● ○ ○     Super+1…0 → desktops  1…10
 Group 2:  ○ ● ○     Super+1…0 → desktops 11…20
