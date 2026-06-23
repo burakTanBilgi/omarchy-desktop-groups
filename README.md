@@ -26,6 +26,8 @@ they were.
   in that group.
 - **True isolation** — incidental navigation (`Super+Tab`, scroll, "former desktop")
   stays *within* the current group; you can only cross groups on purpose.
+- **Bounded** — every desktop id is clamped to the groups that exist, so no key (or stray
+  manual call) can strand a window on a phantom group.
 - **Focused Waybar** — the bar shows only the current group's desktops, with a `●○○`
   group indicator you can click/scroll to switch groups.
 - **Move windows across groups** — `Super+Ctrl+Shift+1/2/3` sends the focused window to
@@ -66,6 +68,7 @@ hyprctl reload && killall -SIGUSR2 waybar
 | --- | --- |
 | `Super+1…0` | Desktop 1–10 **in current group** |
 | `Super+Shift+1…0` | Move window to a desktop **in current group** |
+| `Super+Alt+Shift+1…0` | Silently move window to a desktop **in current group** (no follow) |
 | `Super+Ctrl+1/2/3` | **Jump** to group 1/2/3 |
 | `Super+Ctrl+Shift+1/2/3` | **Send** focused window to group 1/2/3 (and follow) |
 | `Super+Tab` / `Super+Shift+Tab` / scroll | Cycle desktops **within current group** |

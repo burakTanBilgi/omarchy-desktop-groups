@@ -7,9 +7,13 @@
 #
 # Switching groups remembers the last desktop you were on in each group.
 #
+# Every desktop id is clamped to 1..(GROUP_COUNT*PER_GROUP), so this script can never
+# put a window or your focus on a workspace outside the groups that exist.
+#
 # Commands:
 #   omarchy-wsgroup slot N    switch to slot N (1..PER_GROUP) of the current group
-#   omarchy-wsgroup move N    move the focused window to slot N of the current group
+#   omarchy-wsgroup move N    move the focused window to slot N of the current group (follows)
+#   omarchy-wsgroup movesilent N  move the focused window to slot N of the current group (no follow)
 #   omarchy-wsgroup go T      switch to group T (1..GROUP_COUNT)
 #   omarchy-wsgroup sendto T  move the focused window to group T, then follow it there
 #   omarchy-wsgroup next      switch to the next group (wraps)
@@ -22,6 +26,7 @@ GROUP_COUNT=3       # number of desktop groups (change freely)
                     # NB: intentionally NOT named after bash's reserved array variable.
 PER_GROUP=10        # desktops per group (matches the 1..0 number row)
 WAYBAR_SIGNAL=11    # SIGRTMIN+N that the Waybar custom/wsgroup module listens on
+TOTAL_WS=$(( GROUP_COUNT * PER_GROUP ))   # highest valid desktop id — nothing may exceed this
 
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy"
 STATE_FILE="$STATE_DIR/wsgroup.state"
@@ -33,6 +38,25 @@ mkdir -p "$STATE_DIR"
 current_ws() { hyprctl activeworkspace -j | jq -r '.id'; }
 
 group_base() { echo $(( ($1 - 1) * PER_GROUP + 1 )); }
+
+# Clamp any workspace id into 1..TOTAL_WS — the only desktops that exist across all groups.
+# This is the hard guarantee that nothing escapes to a phantom group (ws < 1 or > TOTAL_WS).
+clamp_ws() {  # clamp_ws ID
+  local id=$1
+  case "$id" in ''|*[!0-9-]*) id=1 ;; esac
+  [ "$id" -lt 1 ] && id=1
+  [ "$id" -gt "$TOTAL_WS" ] && id=$TOTAL_WS
+  echo "$id"
+}
+
+# Clamp a slot number into 1..PER_GROUP (the valid positions within a group).
+clamp_slot() {  # clamp_slot N
+  local n=$1
+  case "$n" in ''|*[!0-9]*) n=1 ;; esac
+  [ "$n" -lt 1 ] && n=1
+  [ "$n" -gt "$PER_GROUP" ] && n=$PER_GROUP
+  echo "$n"
+}
 
 get_state() {  # get_state KEY DEFAULT
   local val
@@ -117,7 +141,7 @@ do_go() {  # do_go TARGET_GROUP
   [ "$t" -lt 1 ] && t=1
   [ "$t" -gt "$GROUP_COUNT" ] && t=$GROUP_COUNT
   remember_current
-  hyprctl dispatch workspace "$(last_ws_of "$t")" >/dev/null
+  hyprctl dispatch workspace "$(clamp_ws "$(last_ws_of "$t")")" >/dev/null
   set_state current_group "$t"
   apply_waybar_band "$t"   # dispatch FIRST (above) so the active ws is in-band before reload
   refresh_waybar
@@ -127,20 +151,28 @@ do_go() {  # do_go TARGET_GROUP
 
 case "${1:-status}" in
   slot)
-    n=${2:?usage: omarchy-wsgroup slot N}
+    n=$(clamp_slot "${2:?usage: omarchy-wsgroup slot N}")
     g=$(group_of "$(current_ws)")
-    target=$(( (g - 1) * PER_GROUP + n ))
+    target=$(clamp_ws $(( (g - 1) * PER_GROUP + n )))
     hyprctl dispatch workspace "$target" >/dev/null
     set_state "last_g$g" "$target"
     set_state current_group "$g"
     refresh_waybar
     ;;
   move)
-    n=${2:?usage: omarchy-wsgroup move N}
+    n=$(clamp_slot "${2:?usage: omarchy-wsgroup move N}")
     g=$(group_of "$(current_ws)")
-    target=$(( (g - 1) * PER_GROUP + n ))
+    target=$(clamp_ws $(( (g - 1) * PER_GROUP + n )))
     hyprctl dispatch movetoworkspace "$target" >/dev/null
     set_state "last_g$g" "$target"
+    refresh_waybar
+    ;;
+  movesilent)
+    # silently move the focused window to slot N of the CURRENT group (no follow, stays in-band)
+    n=$(clamp_slot "${2:?usage: omarchy-wsgroup movesilent N}")
+    g=$(group_of "$(current_ws)")
+    target=$(clamp_ws $(( (g - 1) * PER_GROUP + n )))
+    hyprctl dispatch movetoworkspacesilent "$target" >/dev/null
     refresh_waybar
     ;;
   go)
@@ -153,7 +185,7 @@ case "${1:-status}" in
     [ "$t" -lt 1 ] && t=1
     [ "$t" -gt "$GROUP_COUNT" ] && t=$GROUP_COUNT
     remember_current                  # record where we are so the source group remembers it
-    target=$(last_ws_of "$t")
+    target=$(clamp_ws "$(last_ws_of "$t")")
     hyprctl dispatch movetoworkspace "$target" >/dev/null   # move window + follow in one step
     set_state current_group "$t"
     set_state "last_g$t" "$target"
@@ -208,7 +240,7 @@ case "${1:-status}" in
       "$label" "$g" "$GROUP_COUNT" "$g" "$g"
     ;;
   *)
-    echo "usage: omarchy-wsgroup {slot N|move N|go T|sendto T|next|prev|cycle next|prev|refresh|status}" >&2
+    echo "usage: omarchy-wsgroup {slot N|move N|movesilent N|go T|sendto T|next|prev|cycle next|prev|refresh|status}" >&2
     exit 1
     ;;
 esac
